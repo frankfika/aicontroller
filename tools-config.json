@@ -1,0 +1,52 @@
+[
+  {
+    "id": "openclaw",
+    "name": "OpenClaw",
+    "command": "/opt/homebrew/bin/openclaw",
+    "args": [
+      "gateway"
+    ],
+    "webUrl": "http://127.0.0.1:18789/"
+  },
+  {
+    "id": "csgclaw",
+    "name": "CSG Claw",
+    "command": "/Users/fangchen/.local/bin/csgclaw",
+    "args": [
+      "serve"
+    ],
+    "webUrl": "http://127.0.0.1:18080/"
+  },
+  {
+    "id": "csghub-lite",
+    "name": "CSGHub Lite",
+    "command": "/Users/fangchen/bin/csghub-lite",
+    "args": [
+      "serve"
+    ],
+    "webUrl": "http://127.0.0.1:11435/"
+  },
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "command": "/usr/local/bin/ollama",
+    "args": [
+      "serve"
+    ],
+    "webUrl": "http://127.0.0.1:11434/"
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes Agent",
+    "command": "/Users/fangchen/.local/bin/hermes",
+    "args": [
+      "dashboard",
+      "--no-open",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "9119"
+    ],
+    "webUrl": "http://127.0.0.1:9119/"
+  }
+]
