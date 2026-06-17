@@ -1,23 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { useStore, ToolConfig } from '../lib/store';
 import ServiceCard from '../components/ServiceCard';
 import LogViewer from '../components/LogViewer';
 import ConfigEditor from '../components/ConfigEditor';
 import AliasCard, { type ClaudeAlias } from '../components/AliasCard';
 import AliasEditor from '../components/AliasEditor';
-import { Plus, RefreshCcw, Search, Copy } from 'lucide-react';
-
-const API_URL = import.meta.env.VITE_API_URL || window.location.origin;
+import TemplateSelector from '../components/TemplateSelector';
+import WelcomeGuide, { hasSeenWelcome } from '../components/WelcomeGuide';
+import EmptyState from '../components/EmptyState';
+import { Plus, RefreshCcw, Search, Copy, Play, Square } from 'lucide-react';
+import { clsx } from 'clsx';
+import { copyText } from '../lib/copy';
+import { toastSuccess, toastError } from '../lib/toast';
+import { api, ipcErrorMessage } from '../lib/ipc';
+import { generateUniqueId, type ServiceTemplate } from '../lib/service-templates';
+import { useKeyboardShortcuts } from '../lib/keyboard';
 
 export default function Home() {
   const configs = useStore(state => state.configs);
+  const statuses = useStore(state => state.statuses);
   const setConfigs = useStore(state => state.setConfigs);
   const [aliases, setAliases] = useState<ClaudeAlias[]>([]);
   const [zshSourceLine, setZshSourceLine] = useState<string>('');
   const [leftTab, setLeftTab] = useState<'services' | 'aliases'>('services');
   const [serviceQuery, setServiceQuery] = useState('');
   const [aliasQuery, setAliasQuery] = useState('');
-  
+  const [batchLoading, setBatchLoading] = useState(false);
+
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
   const [editorConfig, setEditorConfig] = useState<{ isOpen: boolean; config?: ToolConfig | null }>({
     isOpen: false,
@@ -27,18 +36,64 @@ export default function Home() {
     isOpen: false,
     alias: null
   });
+  const [showTemplateSelector, setShowTemplateSelector] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [showWelcome, setShowWelcome] = useState(!hasSeenWelcome());
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts([
+    {
+      key: 'k',
+      ctrlOrCmd: true,
+      description: 'Focus search',
+      handler: () => {
+        searchInputRef.current?.focus();
+      },
+    },
+    {
+      key: 'r',
+      ctrlOrCmd: true,
+      description: 'Refresh all',
+      handler: () => {
+        refreshAll();
+      },
+    },
+    {
+      key: 'n',
+      ctrlOrCmd: true,
+      description: 'New service',
+      handler: () => {
+        if (leftTab === 'services') {
+          setShowTemplateSelector(true);
+        } else {
+          setAliasEditor({ isOpen: true, alias: null });
+        }
+      },
+    },
+    {
+      key: '1',
+      description: 'View all logs',
+      handler: () => {
+        setSelectedLogId('__all__');
+      },
+    },
+    ...configs.slice(0, 9).map((config, index) => ({
+      key: String(index + 2),
+      description: `View ${config.name} logs`,
+      handler: () => {
+        setSelectedLogId(config.id);
+      },
+    })),
+  ]);
 
   const fetchConfigs = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/tools/configs`);
-      const data = await res.json();
-      if (data.success) {
-        setConfigs(data.data);
-        if (data.data.length > 0 && !selectedLogId) {
-          setSelectedLogId(data.data[0].id);
-        }
+      const data = await api.getConfigs();
+      setConfigs(data);
+      if (data.length > 0 && !selectedLogId) {
+        setSelectedLogId(data[0].id);
       }
-      await fetch(`${API_URL}/api/tools/refresh`, { method: 'POST' }).catch(() => null);
+      await api.refreshStatuses().catch(() => null);
     } catch (e) {
       console.error('Failed to fetch configs', e);
     }
@@ -46,36 +101,34 @@ export default function Home() {
 
   const fetchAliases = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/aliases`);
-      const data = await res.json();
-      if (data.success) {
-        setAliases(data.data || []);
-        setZshSourceLine(data.zshSourceLine || '');
-      }
+      const [list, sourceLine] = await Promise.all([
+        api.listAliases(),
+        api.getZshSourceLine().catch(() => ''),
+      ]);
+      setAliases(list);
+      setZshSourceLine(sourceLine);
     } catch (e) {
       console.error('Failed to fetch aliases', e);
     }
   };
 
   const refreshAll = async () => {
-    await Promise.all([
-      fetchConfigs(),
-      fetchAliases(),
-      fetch(`${API_URL}/api/tools/refresh`, { method: 'POST' }).catch(() => null),
-    ]);
-  };
-
-  const copyText = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await Promise.all([
+        fetchConfigs(),
+        fetchAliases(),
+        api.refreshStatuses().catch(() => null),
+      ]);
+      toastSuccess('Refreshed successfully');
     } catch {
-      alert('Copy failed');
+      toastError('Refresh failed');
     }
   };
 
   useEffect(() => {
     fetchConfigs();
     fetchAliases();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const filteredConfigs = useMemo(() => {
@@ -90,70 +143,135 @@ export default function Home() {
     const q = aliasQuery.trim().toLowerCase();
     if (!q) return aliases;
     return aliases.filter((a) =>
-      a.name.toLowerCase().includes(q) || a.command.toLowerCase().includes(q) || (a.env.ANTHROPIC_BASE_URL || '').toLowerCase().includes(q),
+      a.name.toLowerCase().includes(q) ||
+      a.command.toLowerCase().includes(q) ||
+      Object.entries(a.env).some(([k, v]) => k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)),
     );
   }, [aliases, aliasQuery]);
 
   const handleSaveConfig = async (config: ToolConfig) => {
     try {
-      await fetch(`${API_URL}/api/tools/configs`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config)
-      });
+      await api.updateConfig(config);
       await fetchConfigs();
       setEditorConfig({ isOpen: false });
+      toastSuccess('Service saved');
     } catch (e) {
-      console.error(e);
+      toastError(ipcErrorMessage(e, 'Save failed'));
     }
   };
 
   const handleDeleteConfig = async (id: string) => {
     try {
-      await fetch(`${API_URL}/api/tools/configs/${id}`, {
-        method: 'DELETE'
-      });
+      await api.deleteConfig(id);
+      const remaining = configs.filter(c => c.id !== id);
+      const nextId = remaining.length > 0 ? remaining[0].id : null;
       await fetchConfigs();
       setEditorConfig({ isOpen: false });
       if (selectedLogId === id) {
-        setSelectedLogId(configs.find(c => c.id !== id)?.id || null);
+        setSelectedLogId(nextId);
       }
+      toastSuccess('Service removed');
     } catch (e) {
-      console.error(e);
+      toastError(ipcErrorMessage(e, 'Failed to remove service'));
     }
   };
 
   const handleSaveAlias = async (payload: { name: string; command: string; env: Record<string, string | null> }) => {
     try {
-      const res = await fetch(`${API_URL}/api/aliases`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        alert(data?.message || 'Save alias failed');
-        return;
-      }
+      await api.upsertAlias(payload);
       await fetchAliases();
       setAliasEditor({ isOpen: false });
+      toastSuccess('Alias saved');
     } catch (e) {
-      console.error(e);
+      toastError(ipcErrorMessage(e, 'Save alias failed'));
     }
   };
 
   const handleDeleteAlias = async (name: string) => {
     try {
-      const res = await fetch(`${API_URL}/api/aliases/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        alert(data?.message || 'Delete alias failed');
-        return;
-      }
+      await api.removeAlias(name);
       await fetchAliases();
+      toastSuccess('Alias removed');
     } catch (e) {
-      console.error(e);
+      toastError(ipcErrorMessage(e, 'Delete alias failed'));
     }
+  };
+
+  const handleStartAll = async () => {
+    setBatchLoading(true);
+    const stoppedServices = configs.filter(c => statuses[c.id]?.status !== 'running');
+    if (stoppedServices.length === 0) {
+      toastError('All services are already running');
+      setBatchLoading(false);
+      return;
+    }
+
+    let successCount = 0;
+    let failCount = 0;
+
+    for (const config of stoppedServices) {
+      try {
+        await api.startTool(config.id);
+        successCount++;
+      } catch (e) {
+        failCount++;
+        console.error(`Failed to start ${config.name}:`, e);
+      }
+    }
+
+    await api.refreshStatuses().catch(() => null);
+    setBatchLoading(false);
+
+    if (failCount === 0) {
+      toastSuccess(`Started ${successCount} service${successCount > 1 ? 's' : ''}`);
+    } else {
+      toastError(`Started ${successCount}, failed ${failCount}`);
+    }
+  };
+
+  const handleStopAll = async () => {
+    setBatchLoading(true);
+    const runningServices = configs.filter(c => statuses[c.id]?.status === 'running');
+    if (runningServices.length === 0) {
+      toastError('No services are running');
+      setBatchLoading(false);
+      return;
+    }
+
+    let successCount = 0;
+    let failCount = 0;
+
+    for (const config of runningServices) {
+      try {
+        await api.stopTool(config.id);
+        successCount++;
+      } catch (e) {
+        failCount++;
+        console.error(`Failed to stop ${config.name}:`, e);
+      }
+    }
+
+    await api.refreshStatuses().catch(() => null);
+    setBatchLoading(false);
+
+    if (failCount === 0) {
+      toastSuccess(`Stopped ${successCount} service${successCount > 1 ? 's' : ''}`);
+    } else {
+      toastError(`Stopped ${successCount}, failed ${failCount}`);
+    }
+  };
+
+  const runningCount = configs.filter(c => statuses[c.id]?.status === 'running').length;
+  const stoppedCount = configs.filter(c => statuses[c.id]?.status !== 'running').length;
+
+  const handleTemplateSelect = (template: ServiceTemplate) => {
+    const existingIds = configs.map(c => c.id);
+    const newConfig: ToolConfig = {
+      id: generateUniqueId(template.config.name, existingIds),
+      ...template.config,
+    };
+    setShowTemplateSelector(false);
+    setEditorConfig({ isOpen: true, config: newConfig });
   };
 
   return (
@@ -193,8 +311,74 @@ export default function Home() {
           <div>
             <div className="flex justify-between items-center mb-2">
               <h2 className="text-sm font-semibold text-zinc-900">AI Services</h2>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleStartAll}
+                  disabled={batchLoading || stoppedCount === 0}
+                  className="text-xs font-medium text-emerald-600 hover:text-emerald-700 flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={`Start ${stoppedCount} stopped service${stoppedCount !== 1 ? 's' : ''}`}
+                >
+                  <Play size={12} />
+                  Start All
+                </button>
+                <button
+                  onClick={handleStopAll}
+                  disabled={batchLoading || runningCount === 0}
+                  className="text-xs font-medium text-red-600 hover:text-red-700 flex items-center gap-1 bg-red-50 hover:bg-red-100 px-2 py-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={`Stop ${runningCount} running service${runningCount !== 1 ? 's' : ''}`}
+                >
+                  <Square size={12} />
+                  Stop All
+                </button>
+                <button
+                  onClick={() => setShowTemplateSelector(true)}
+                  className="text-xs font-medium text-indigo-600 hover:text-indigo-700 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded transition-colors"
+                >
+                  <Plus size={14} />
+                  Add
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 bg-white border border-zinc-200 rounded px-2 py-1.5 mb-2">
+              <Search size={14} className="text-zinc-400" />
+              <input
+                ref={searchInputRef}
+                value={serviceQuery}
+                onChange={(e) => setServiceQuery(e.target.value)}
+                placeholder="Search services (Ctrl/Cmd+K)"
+                className="flex-1 outline-none text-xs"
+              />
+            </div>
+
+            <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
+              {filteredConfigs.length === 0 && configs.length === 0 ? (
+                <div className="p-4">
+                  <EmptyState onAddClick={() => setShowTemplateSelector(true)} />
+                </div>
+              ) : filteredConfigs.length === 0 ? (
+                <div className="text-center py-8 text-zinc-500 text-sm">
+                  No services matched.
+                </div>
+              ) : (
+                filteredConfigs.map(config => (
+                  <ServiceCard
+                    key={config.id}
+                    config={config}
+                    onEdit={() => setEditorConfig({ isOpen: true, config })}
+                    onSelectLog={() => setSelectedLogId(config.id)}
+                    isSelectedLog={selectedLogId === config.id}
+                  />
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div className="flex justify-between items-center mb-2">
+              <h2 className="text-sm font-semibold text-zinc-900">Claude Aliases</h2>
               <button
-                onClick={() => setEditorConfig({ isOpen: true, config: null })}
+                onClick={() => setAliasEditor({ isOpen: true, alias: null })}
                 className="text-xs font-medium text-indigo-600 hover:text-indigo-700 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded transition-colors"
               >
                 <Plus size={14} />
@@ -205,71 +389,31 @@ export default function Home() {
             <div className="flex items-center gap-2 bg-white border border-zinc-200 rounded px-2 py-1.5 mb-2">
               <Search size={14} className="text-zinc-400" />
               <input
-                value={serviceQuery}
-                onChange={(e) => setServiceQuery(e.target.value)}
-                placeholder="Search services"
+                value={aliasQuery}
+                onChange={(e) => setAliasQuery(e.target.value)}
+                placeholder="Search aliases"
                 className="flex-1 outline-none text-xs"
               />
             </div>
 
-            <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
-              {filteredConfigs.map(config => (
-                <ServiceCard
-                  key={config.id}
-                  config={config}
-                  onEdit={() => setEditorConfig({ isOpen: true, config })}
-                  onSelectLog={() => setSelectedLogId(config.id)}
-                  isSelectedLog={selectedLogId === config.id}
-                />
-              ))}
-              {filteredConfigs.length === 0 && (
-                <div className="text-center py-8 text-zinc-500 text-sm">
-                  No services matched.
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div>
-            <div className="flex justify-between items-center mt-2 mb-2">
-              <h2 className="text-lg font-semibold text-zinc-900">Claude Aliases</h2>
-              <button
-                onClick={() => setAliasEditor({ isOpen: true, alias: null })}
-                className="text-sm font-medium text-indigo-600 hover:text-indigo-700 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-lg transition-colors"
-              >
-                <Plus size={16} />
-                Add
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 bg-white border border-zinc-200 rounded-lg px-3 py-2 mb-4">
-              <Search size={16} className="text-zinc-400" />
-              <input
-                value={aliasQuery}
-                onChange={(e) => setAliasQuery(e.target.value)}
-                placeholder="Search aliases"
-                className="flex-1 outline-none text-sm"
-              />
-            </div>
-
-            <div className="bg-white border border-zinc-200 rounded-xl p-4 mb-4">
-              <div className="text-sm font-semibold text-zinc-900">Enable in shell</div>
-              <div className="text-xs text-zinc-600 mt-1">Add this line to `~/.zprofile` or `~/.zshrc`.</div>
-              <div className="mt-3 flex items-center gap-2">
-                <div className="flex-1 font-mono text-xs bg-zinc-50 border border-zinc-200 rounded-lg px-3 py-2 break-all">{zshSourceLine || 'Loading...'}</div>
+            <div className="bg-white border border-zinc-200 rounded-lg p-3 mb-2">
+              <div className="text-xs font-semibold text-zinc-900">Enable in shell</div>
+              <div className="text-xs text-zinc-600 mt-0.5">Add this line to ~/.zprofile or ~/.zshrc</div>
+              <div className="mt-2 flex items-center gap-2">
+                <div className="flex-1 font-mono text-xs bg-zinc-50 border border-zinc-200 rounded px-2 py-1.5 break-all">{zshSourceLine || 'Loading...'}</div>
                 <button
                   type="button"
                   onClick={() => copyText(zshSourceLine)}
-                  className="p-2 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-50 rounded-lg transition-colors border border-zinc-200"
+                  className="p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-50 rounded transition-colors border border-zinc-200"
                   title="Copy"
                   disabled={!zshSourceLine}
                 >
-                  <Copy size={16} />
+                  <Copy size={14} />
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
               {filteredAliases.map((a) => (
                 <AliasCard
                   key={a.name}
@@ -283,7 +427,7 @@ export default function Home() {
                 />
               ))}
               {filteredAliases.length === 0 && (
-                <div className="text-center py-10 bg-white rounded-xl border border-zinc-200 border-dashed text-zinc-500">
+                <div className="text-center py-8 bg-white rounded-lg border border-zinc-200 border-dashed text-zinc-500 text-sm">
                   No aliases matched.
                 </div>
               )}
@@ -293,7 +437,37 @@ export default function Home() {
       </div>
 
       <div className="lg:col-span-7">
-        <h2 className="text-sm font-semibold text-zinc-900 mb-2">Live Logs</h2>
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-sm font-semibold text-zinc-900">Live Logs</h2>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setSelectedLogId('__all__')}
+              className={clsx(
+                "px-2 py-0.5 rounded text-xs font-medium transition-colors",
+                selectedLogId === '__all__'
+                  ? "bg-zinc-900 text-white"
+                  : "bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+              )}
+            >
+              All
+            </button>
+            {configs.map(c => (
+              <button
+                key={c.id}
+                onClick={() => setSelectedLogId(c.id)}
+                className={clsx(
+                  "px-2 py-0.5 rounded text-xs font-medium transition-colors truncate max-w-[100px]",
+                  selectedLogId === c.id
+                    ? "bg-zinc-900 text-white"
+                    : "bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+                )}
+                title={c.name}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        </div>
         {selectedLogId ? (
           <LogViewer configId={selectedLogId} />
         ) : (
@@ -304,7 +478,7 @@ export default function Home() {
       </div>
 
       {editorConfig.isOpen && (
-        <ConfigEditor 
+        <ConfigEditor
           config={editorConfig.config}
           onClose={() => setEditorConfig({ isOpen: false })}
           onSave={handleSaveConfig}
@@ -319,6 +493,17 @@ export default function Home() {
           onClose={() => setAliasEditor({ isOpen: false })}
           onSave={handleSaveAlias}
         />
+      )}
+
+      {showTemplateSelector && (
+        <TemplateSelector
+          onSelect={handleTemplateSelect}
+          onClose={() => setShowTemplateSelector(false)}
+        />
+      )}
+
+      {showWelcome && (
+        <WelcomeGuide onClose={() => setShowWelcome(false)} />
       )}
     </div>
   );

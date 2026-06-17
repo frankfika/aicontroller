@@ -6,12 +6,12 @@
 
 ![Home](./docs/assets/home.png)
 
-![Version](https://img.shields.io/badge/Version-0.0.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-0.1.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-macOS-green?style=flat-square)
-![Stack](https://img.shields.io/badge/Stack-React%20%2B%20Express-orange?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%2B%20React-orange?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square)
 
-[Features](#-features) · [Screenshots](#-screenshots) · [Quick Start](#-quick-start) · [API](#-api)
+[Features](#features) · [Quick Start](#quick-start) · [Architecture](#architecture)
 
 [简体中文](./README.md) | __English__
 
@@ -21,11 +21,11 @@
 
 ## Introduction
 
-AIController is a local AI service management dashboard. Manage Ollama, OpenClaw, CSGClaw, Hermes and other local AI services — start, stop, and monitor real-time logs — all from one interface. Also supports Claude CLI alias management.
+AIController is a native desktop app for managing local AI services, built on Tauri 2. Start, stop, and monitor Ollama, OpenClaw, CSGClaw, CSGHub Lite, and Hermes from one window — and manage Claude CLI shell aliases at the same time.
 
 | Traditional Way | AIController |
 |----------------|-------------|
-| Multiple terminals to start services | One dashboard for everything |
+| Multiple terminals to start services | One native window for everything |
 | Manually check each service log | Real-time log streaming, one click to switch |
 | Remember ports and URLs manually | Auto-detect, one-click to open Web UI |
 | Manually configure Claude CLI aliases | Visual management, auto-generate zsh config |
@@ -36,37 +36,24 @@ AIController is a local AI service management dashboard. Manage Ollama, OpenClaw
 
 ### 1. Service Management
 - Auto-detect locally installed AI services (Ollama, OpenClaw, CSGClaw, CSGHub Lite, Hermes)
-- One-click start / stop
-- Real-time status monitoring (green pulse = running)
-- Compact list view — all services visible on one screen
-- Expand to view full config (command, args, env vars)
+- One-click start / stop, with port-based fallback to clean stale processes
+- Real-time status (green pulse = running)
+- Compact list view, expandable to show full command, args, and env vars
 
 ### 2. Live Logs
-- Real-time log streaming via Socket.IO
-- Supports stdout / stderr / system log types
+- stdout / stderr / system log streaming via Tauri IPC events
 - Click any service name to switch log view
+- Search, pause auto-scroll, copy any line
 
-![Logs](./docs/assets/logs.png)
-
-### 3. Config Editor
-- Visual editor for service config (command, args, cwd, env vars, Web URL)
-- Add / edit / delete services
-- Config persisted to local `tools-config.json`
-
-![Config](./docs/assets/config.png)
+### 3. Configuration
+- Visual editor for command, args, working dir, env vars, and web URL
+- Stored in `tools-config.json` under the OS app-data directory
+- First launch migrates legacy `tools-config.json` from the repo root if present
 
 ### 4. Claude Alias Management
 - Manage Claude CLI shell aliases
-- Custom `ANTHROPIC_BASE_URL` and other env vars per alias
-- Auto-generate zsh source line, one-click copy
-
----
-
-## Screenshots
-
-| Expanded Service Details | Config Editor |
-|---|---|
-| ![Details](./docs/assets/details.png) | ![Config](./docs/assets/config.png) |
+- Custom env vars (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, …)
+- Auto-generates `~/.claude/ai-manager/claude-aliases.zsh` with a copy-ready source line
 
 ---
 
@@ -74,60 +61,94 @@ AIController is a local AI service management dashboard. Manage Ollama, OpenClaw
 
 ### Requirements
 
-- Node.js 18+
-- npm
+- macOS (Linux / Windows generally work via Tauri 2 but are not actively tested)
+- Node.js 18+ and pnpm
+- Rust toolchain (latest stable via `rustup`)
 
 ### Install
 
 ```bash
 git clone https://github.com/frankfika/aicontroller.git
 cd aicontroller
-npm install
+pnpm install
 ```
 
-### Development
+### Develop
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
-Frontend: http://localhost:5173
-Backend API: http://localhost:3001
+Starts Vite (http://localhost:5173) and launches the Tauri window.
 
-### Production
+### Type-check & Rust check
 
 ```bash
-npm run build
-npm run pm2:start
-# or
-npm run start:prod
+pnpm check
 ```
+
+Runs `tsc --noEmit && cd src-tauri && cargo check`.
+
+### Build
+
+```bash
+pnpm build
+```
+
+Bundle output lands in `src-tauri/target/release/bundle/`.
 
 ---
 
-## API
+## Architecture
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/health` | Health check |
-| GET | `/api/tools/configs` | List all service configs |
-| POST | `/api/tools/configs` | Create/update service config |
-| DELETE | `/api/tools/configs/:id` | Delete service config |
-| GET | `/api/tools/statuses` | Get all service statuses |
-| POST | `/api/tools/start/:id` | Start a service |
-| POST | `/api/tools/stop/:id` | Stop a service |
-| POST | `/api/tools/refresh` | Refresh service statuses |
-| GET | `/api/aliases` | List Claude aliases |
-| POST | `/api/aliases` | Create/update alias |
-| DELETE | `/api/aliases/:name` | Delete alias |
+```
+┌──────────────────────────────┐
+│  React + Vite (src/)         │   UI / state / log view
+│  └─ src/lib/ipc.ts           │   invoke + listen wrappers
+└──────────────┬───────────────┘
+               │ Tauri IPC (commands + events)
+┌──────────────▼───────────────┐
+│  Rust core (src-tauri/src/)  │
+│  ├─ tools/   process lifecycle│  spawn / kill / port probe / health
+│  ├─ aliases/ Claude aliases   │  reads & writes claude-aliases.{json,zsh}
+│  └─ paths.rs app-data paths   │  tools-config.json persistence
+└──────────────────────────────┘
+```
+
+### IPC Commands
+
+| Command | Purpose |
+|---------|---------|
+| `get_tool_configs` / `update_tool_config` / `delete_tool_config` | Tool config CRUD |
+| `get_tool_statuses` / `refresh_tool_statuses` | Query / refresh statuses |
+| `start_tool` / `stop_tool` | Start / stop services |
+| `list_aliases` / `upsert_alias` / `remove_alias` / `sync_aliases` | Claude alias management |
+| `get_zsh_source_line` | Returns the zsh source line |
+| `platform_info` | Platform info |
+
+### Events
+
+| Event | Meaning |
+|-------|---------|
+| `tool:initial-statuses` | One-shot status snapshot at startup |
+| `tool:status` | Status change for a single service |
+| `tool:log` | Live log line (stdout / stderr / system) |
+| `tool:configs-changed` | Config list changed |
 
 ---
 
 ## Tech Stack
 
-**Frontend:** React 18, TypeScript, Vite 6, Tailwind CSS, Zustand, Socket.IO Client
+**Frontend**
+- React 18 + TypeScript
+- Vite 6
+- Tailwind CSS
+- Zustand (state)
+- `@tauri-apps/api` (IPC bindings)
 
-**Backend:** Express 4, Socket.IO 4, Node.js child_process
+**Native core**
+- Tauri 2
+- Rust: tokio, sysinfo, netstat2, reqwest, serde
 
 ---
 

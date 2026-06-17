@@ -1,55 +1,51 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { io } from 'socket.io-client';
 import Home from './pages/Home';
 import { useStore } from './lib/store';
-import { Terminal } from 'lucide-react';
-
-const SOCKET_URL = import.meta.env.VITE_API_URL || window.location.origin;
+import { Terminal, Cpu } from 'lucide-react';
+import ToastContainer from './components/Toast';
+import { useToast, setGlobalAddToast } from './lib/toast';
+import { events } from './lib/ipc';
 
 function App() {
   const setStatus = useStore(state => state.setStatus);
   const setStatuses = useStore(state => state.setStatuses);
+  const setConfigs = useStore(state => state.setConfigs);
   const addLog = useStore(state => state.addLog);
-  const [socketState, setSocketState] = useState<'connected' | 'connecting' | 'disconnected'>('connecting');
+  const { toasts, addToast, removeToast } = useToast();
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      path: '/socket.io',
-      transports: ['websocket', 'polling'],
-      timeout: 5000,
-    });
+    setGlobalAddToast(addToast);
+    return () => { setGlobalAddToast(() => () => {}); };
+  }, [addToast]);
 
-    setSocketState('connecting');
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    let cancelled = false;
 
-    socket.on('connect', () => {
-      setSocketState('connected');
-    });
-
-    socket.on('disconnect', () => {
-      setSocketState('disconnected');
-    });
-
-    socket.on('connect_error', () => {
-      setSocketState('disconnected');
-    });
-
-    socket.on('initial_statuses', (statuses) => {
-      setStatuses(statuses);
-    });
-
-    socket.on('status', ({ id, status }) => {
-      setStatus(id, status);
-    });
-
-    socket.on('log', (log) => {
-      addLog(log);
-    });
+    (async () => {
+      const subs = await Promise.all([
+        events.onInitialStatuses((statuses) => setStatuses(statuses)),
+        events.onStatus(({ id, status }) => {
+          // Merge status update with existing status data
+          const currentStatus = useStore.getState().statuses[id];
+          setStatus(id, { ...currentStatus, id, status });
+        }),
+        events.onLog((log) => addLog(log)),
+        events.onConfigsChanged((configs) => setConfigs(configs)),
+      ]);
+      if (cancelled) {
+        subs.forEach((u: () => void) => u());
+      } else {
+        unlisteners.push(...subs);
+      }
+    })();
 
     return () => {
-      socket.disconnect();
+      cancelled = true;
+      unlisteners.forEach((u) => u());
     };
-  }, [setStatus, setStatuses, addLog]);
+  }, [setStatus, setStatuses, addLog, setConfigs]);
 
   return (
     <BrowserRouter>
@@ -61,26 +57,10 @@ function App() {
               <h1 className="text-xl font-semibold tracking-tight text-zinc-900">AIController</h1>
             </div>
             <div className="ml-auto flex items-center gap-2 text-xs font-medium">
-              <span
-                className={
-                  socketState === 'connected'
-                    ? 'text-emerald-600'
-                    : socketState === 'connecting'
-                      ? 'text-amber-600'
-                      : 'text-red-600'
-                }
-              >
-                {socketState}
+              <span className="flex items-center gap-1.5 px-2 py-1 rounded-full border text-emerald-700 bg-emerald-50 border-emerald-200">
+                <Cpu size={12} />
+                native
               </span>
-              <span
-                className={
-                  socketState === 'connected'
-                    ? 'w-2 h-2 rounded-full bg-emerald-500'
-                    : socketState === 'connecting'
-                      ? 'w-2 h-2 rounded-full bg-amber-500'
-                      : 'w-2 h-2 rounded-full bg-red-500'
-                }
-              />
             </div>
           </div>
         </header>
@@ -90,6 +70,7 @@ function App() {
           </Routes>
         </main>
       </div>
+      <ToastContainer toasts={toasts} onRemove={removeToast} />
     </BrowserRouter>
   );
 }
