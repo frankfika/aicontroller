@@ -13,6 +13,10 @@ export interface ToolConfig {
 export interface ProcessStatus {
   id: string;
   status: 'running' | 'stopped';
+  pid?: number;
+  port?: number;
+  startedAt?: number;
+  healthy?: boolean;
 }
 
 export interface LogEntry {
@@ -24,10 +28,10 @@ export interface LogEntry {
 
 interface AppState {
   configs: ToolConfig[];
-  statuses: Record<string, 'running' | 'stopped'>;
+  statuses: Record<string, ProcessStatus>;
   logs: Record<string, LogEntry[]>;
   setConfigs: (configs: ToolConfig[]) => void;
-  setStatus: (id: string, status: 'running' | 'stopped') => void;
+  setStatus: (id: string, status: ProcessStatus) => void;
   setStatuses: (statuses: ProcessStatus[]) => void;
   addLog: (log: Omit<LogEntry, 'timestamp'>) => void;
   clearLogs: (id: string) => void;
@@ -37,14 +41,14 @@ export const useStore = create<AppState>((set) => ({
   configs: [],
   statuses: {},
   logs: {},
-  setConfigs: (configs) => set({ configs }),
+  setConfigs: (configs) => set(() => ({ configs })),
   setStatus: (id, status) => set((state) => ({
     statuses: { ...state.statuses, [id]: status }
   })),
-  setStatuses: (statuses) => set((state) => {
-    const newStatuses: Record<string, 'running' | 'stopped'> = {};
+  setStatuses: (statuses) => set(() => {
+    const newStatuses: Record<string, ProcessStatus> = {};
     statuses.forEach(s => {
-      newStatuses[s.id] = s.status;
+      newStatuses[s.id] = s;
     });
     return { statuses: newStatuses };
   }),

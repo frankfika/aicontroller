@@ -38,7 +38,7 @@ export default function AliasEditor({ alias, zshSourceLine, onClose, onSave }: P
         })),
       );
     } else {
-      setName(`alias-${Date.now()}`);
+      setName('');
       setCommand('claude --dangerously-skip-permissions');
       setRows([
         { key: 'ANTHROPIC_BASE_URL', value: '', isSecret: false },

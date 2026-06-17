@@ -1,7 +1,12 @@
-import { Play, Square, Settings, ExternalLink, ChevronDown, ChevronUp, Copy } from 'lucide-react';
+import { Play, Square, Settings, ExternalLink, ChevronDown, ChevronUp, Copy, Loader2, Clock, Activity } from 'lucide-react';
 import { useStore, ToolConfig } from '../lib/store';
 import { clsx } from 'clsx';
 import { useState } from 'react';
+import { copyText } from '../lib/copy';
+import { toastSuccess, toastError } from '../lib/toast';
+import { api, ipcErrorMessage } from '../lib/ipc';
+import { diagnoseError, type ErrorDiagnosis } from '../lib/error-diagnosis';
+import ErrorDialog from './ErrorDialog';
 
 interface Props {
   config: ToolConfig;
@@ -10,64 +15,64 @@ interface Props {
   isSelectedLog: boolean;
 }
 
-const API_URL = import.meta.env.VITE_API_URL || window.location.origin;
+function formatUptime(startedAt: number | undefined): string {
+  if (!startedAt) return '';
+  const now = Date.now();
+  const seconds = Math.floor((now - startedAt * 1000) / 1000);
+
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
 
 export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog }: Props) {
-  const status = useStore(state => state.statuses[config.id]) || 'stopped';
+  const statusInfo = useStore(state => state.statuses[config.id]);
+  const status = statusInfo?.status || 'stopped';
   const isRunning = status === 'running';
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosis | null>(null);
 
   const handleStart = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/tools/start/${config.id}`, { method: 'POST' });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        const message = data?.message || data?.error || 'Start failed';
-        alert(message);
-      }
-      await fetch(`${API_URL}/api/tools/refresh`, { method: 'POST' }).catch(() => null);
+      await api.startTool(config.id);
+      toastSuccess(`${config.name} started`);
+      await api.refreshStatuses().catch(() => null);
     } catch (e) {
-      console.error(e);
+      const errorMsg = ipcErrorMessage(e, 'Start failed');
+      toastError(errorMsg);
+      const diagnosis = diagnoseError(errorMsg, config.name);
+      setErrorDiagnosis(diagnosis);
     }
     setLoading(false);
-  };
-
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      alert('Copy failed');
-    }
   };
 
   const handleStop = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/tools/stop/${config.id}`, { method: 'POST' });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        const message = data?.message || data?.error || 'Stop failed';
-        alert(message);
-      }
-      await fetch(`${API_URL}/api/tools/refresh`, { method: 'POST' }).catch(() => null);
+      await api.stopTool(config.id);
+      toastSuccess(`${config.name} stopped`);
+      await api.refreshStatuses().catch(() => null);
     } catch (e) {
-      console.error(e);
+      const errorMsg = ipcErrorMessage(e, 'Stop failed');
+      toastError(errorMsg);
+      const diagnosis = diagnoseError(errorMsg, config.name);
+      setErrorDiagnosis(diagnosis);
     }
     setLoading(false);
   };
 
   return (
-    <div
-      className={clsx(
-        "bg-white border transition-all duration-200",
-        isSelectedLog ? "border-indigo-500 bg-indigo-50/30" : "border-zinc-200 hover:border-zinc-300"
-      )}
-    >
-      {/* Compact Row */}
+    <>
+      <div
+        className={clsx(
+          "bg-white border transition-all duration-200",
+          isSelectedLog ? "border-indigo-500 bg-indigo-50/30" : "border-zinc-200 hover:border-zinc-300"
+        )}
+      >
       <div className="px-3 py-2 flex items-center gap-2">
-        {/* Status Indicator */}
         <div
           className="cursor-pointer flex items-center gap-2 flex-shrink-0"
           onClick={onSelectLog}
@@ -79,7 +84,6 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
           )} />
         </div>
 
-        {/* Name */}
         <div
           className="min-w-0 flex-shrink-0 w-32 cursor-pointer"
           onClick={onSelectLog}
@@ -87,13 +91,20 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
           <div className="font-medium text-sm text-zinc-900 truncate" title={config.name}>
             {config.name}
           </div>
-          <div className="text-xs text-zinc-500 uppercase tracking-wide">
-            {status}
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-zinc-500 uppercase tracking-wide">
+              {status}
+            </span>
+            {isRunning && statusInfo?.healthy !== undefined && (
+              <span className={clsx(
+                "w-1.5 h-1.5 rounded-full",
+                statusInfo.healthy ? "bg-emerald-500" : "bg-amber-500"
+              )} title={statusInfo.healthy ? "Healthy" : "Unhealthy"} />
+            )}
           </div>
         </div>
 
-        {/* Web URL */}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
           {config.webUrl ? (
             <a
               href={config.webUrl}
@@ -107,29 +118,49 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
           ) : (
             <span className="text-xs text-zinc-400">No web UI</span>
           )}
+          {isRunning && statusInfo && (
+            <div className="flex items-center gap-2 text-xs text-zinc-500">
+              {statusInfo.startedAt && (
+                <span className="flex items-center gap-1" title="Uptime">
+                  <Clock size={10} />
+                  {formatUptime(statusInfo.startedAt)}
+                </span>
+              )}
+              {statusInfo.port && (
+                <span className="flex items-center gap-1" title="Port">
+                  <Activity size={10} />
+                  :{statusInfo.port}
+                </span>
+              )}
+              {statusInfo.pid && (
+                <span className="font-mono" title="Process ID">
+                  PID {statusInfo.pid}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Actions */}
         <div className="flex items-center gap-1 flex-shrink-0">
           {!isRunning ? (
             <button
               onClick={handleStart}
               disabled={loading}
-              className="bg-zinc-900 hover:bg-zinc-800 text-white px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
+              className="bg-zinc-900 hover:bg-zinc-800 text-white px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 min-w-[60px] justify-center"
               title="Start service"
             >
-              <Play size={12} />
-              Start
+              {loading ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+              {loading ? '...' : 'Start'}
             </button>
           ) : (
             <button
               onClick={handleStop}
               disabled={loading}
-              className="bg-red-50 hover:bg-red-100 text-red-600 px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
+              className="bg-red-50 hover:bg-red-100 text-red-600 px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50 min-w-[60px] justify-center"
               title="Stop service"
             >
-              <Square size={12} />
-              Stop
+              {loading ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}
+              {loading ? '...' : 'Stop'}
             </button>
           )}
 
@@ -163,10 +194,8 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
         </div>
       </div>
 
-      {/* Expanded Details */}
       {expanded && (
         <div className="px-3 pb-2 pt-1 border-t border-zinc-100 bg-zinc-50/50 space-y-2">
-          {/* Command */}
           <div>
             <div className="text-xs font-medium text-zinc-600 mb-1">Command</div>
             <div className="text-xs text-zinc-700 font-mono bg-white border border-zinc-200 rounded px-2 py-1.5 break-all">
@@ -174,7 +203,6 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
             </div>
           </div>
 
-          {/* Working Directory */}
           {config.cwd && (
             <div>
               <div className="text-xs font-medium text-zinc-600 mb-1">Working Directory</div>
@@ -184,7 +212,6 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
             </div>
           )}
 
-          {/* Environment Variables */}
           {config.env && Object.keys(config.env).length > 0 && (
             <div>
               <div className="text-xs font-medium text-zinc-600 mb-1">Environment Variables</div>
@@ -199,7 +226,6 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
             </div>
           )}
 
-          {/* Web URL with Copy */}
           {config.webUrl && (
             <div>
               <div className="text-xs font-medium text-zinc-600 mb-1">Web Interface</div>
@@ -225,5 +251,13 @@ export default function ServiceCard({ config, onEdit, onSelectLog, isSelectedLog
         </div>
       )}
     </div>
+
+      {errorDiagnosis && (
+        <ErrorDialog
+          diagnosis={errorDiagnosis}
+          onClose={() => setErrorDiagnosis(null)}
+        />
+      )}
+    </>
   );
 }
